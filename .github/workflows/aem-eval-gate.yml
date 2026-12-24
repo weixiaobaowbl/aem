@@ -1,0 +1,29 @@
+name: AEM Agent Quality Gate
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  agent-eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install aem-cli dependency
+        run: pip install httpx
+      - name: Run AEM Quality Gate
+        env:
+          AEM_URL: ${{ secrets.AEM_URL }}
+          AEM_API_KEY: ${{ secrets.AEM_API_KEY }}
+        run: |
+          python sdk/aem_cli.py run \
+            --agent ecommerce-bot \
+            --version v1.1-fixed \
+            --dataset ecommerce-core-v1 \
+            --gate release-gate \
+            --trials 1 \
+            --wait

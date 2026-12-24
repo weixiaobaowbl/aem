@@ -1,0 +1,42 @@
+services:
+  aem-mysql:
+    image: mysql:8.0
+    container_name: aem-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: aem_root_password
+      MYSQL_DATABASE: aem
+      MYSQL_USER: aem
+      MYSQL_PASSWORD: aem_password
+      TZ: Asia/Shanghai
+    ports:
+      - "3308:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - aem_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uaem", "-paem_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  aem-redis:
+    image: redis:7-alpine
+    container_name: aem-redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - aem_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  aem_mysql_data:
+  aem_redis_data:
