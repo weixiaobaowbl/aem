@@ -37,6 +37,44 @@ services:
       timeout: 3s
       retries: 10
 
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: aem-backend
+    restart: unless-stopped
+    environment:
+      AEM_DEBUG: "false"
+      AEM_API_KEY: ${AEM_API_KEY:-aem-dev-api-key}
+      AEM_ENCRYPTION_KEY: ${AEM_ENCRYPTION_KEY:-8w4S1l4F0zQ2x9K6nP3rV7yB5mC2jH8dT1qW4eR6uY0=}
+      AEM_MYSQL_DSN: mysql+aiomysql://aem:aem_password@aem-mysql:3306/aem?charset=utf8mb4
+      AEM_REDIS_URL: redis://aem-redis:6379/0
+      AEM_SANDBOX_TTL_SECONDS: "3600"
+      AEM_CORS_ORIGINS: '["http://localhost:8081"]'
+    depends_on:
+      aem-mysql:
+        condition: service_healthy
+      aem-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: aem-frontend
+    restart: unless-stopped
+    ports:
+      - "8081:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
 volumes:
   aem_mysql_data:
   aem_redis_data:
