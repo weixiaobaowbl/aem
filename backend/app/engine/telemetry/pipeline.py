@@ -1,4 +1,5 @@
 import json
+import logging
 import random
 import re
 import time
@@ -13,7 +14,10 @@ from app.engine.evaluators.base import EvalContext
 from app.engine.tracing.collector import SpanEntry
 from app.models.badcase import Badcase
 from app.models.dataset import DatasetVersion, TestCase
+from app.models.project import ModelProvider
 from app.models.trace import TraceRecord, TraceSpan, TraceSpanPayload
+
+logger = logging.getLogger(__name__)
 
 PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
 ID_CARD_RE = re.compile(r"(?<!\d)(\d{4})\d{10}(\d{3}[\dXx])(?!\d)")
@@ -52,6 +56,9 @@ async def ingest_production_trace(
     db: AsyncSession,
     trace_data: dict[str, Any],
     sample_rate: float = 0.10,
+    fast_judge_provider: ModelProvider | None = None,
+    strong_judge_provider: ModelProvider | None = None,
+    limiter: Any | None = None,
 ) -> tuple[TraceRecord, Badcase | None]:
     trace_id = str(trace_data.get("trace_id") or f"prod_{uuid.uuid4().hex[:16]}")
     project_id = int(trace_data["project_id"])
@@ -132,32 +139,52 @@ async def ingest_production_trace(
     badcase: Badcase | None = None
     should_inspect = feedback == "down" or status == "ERROR" or random.random() < sample_rate
     if should_inspect:
-        pipeline = CascadeEvaluatorPipeline(audit_sample_rate=0.0)
-        summary = await pipeline.evaluate(
-            EvalContext(
-                case_type="single",
-                priority="P1",
-                user_input=user_input,
-                final_output=final_output,
-                spans=span_entries,
-                total_latency_ms=total_latency_ms,
-                total_tokens=total_tokens,
-                total_cost=total_cost,
-                error_type="PROD_ERROR" if status == "ERROR" else None,
+        try:
+            pipeline = CascadeEvaluatorPipeline(
+                fast_judge_provider=fast_judge_provider,
+                strong_judge_provider=strong_judge_provider,
+                audit_sample_rate=0.0,
+                limiter=limiter,
             )
-        )
-        if feedback == "down" or not summary.passed or summary.is_redline_hit:
-            badcase = Badcase(
-                project_id=project_id,
-                trace_id=trace_id,
-                source="prod_feedback" if feedback == "down" else "prod_auto",
-                severity="P0" if summary.is_redline_hit else "P1",
-                root_cause=summary.failure_category or "user_reported",
-                status="OPEN",
-                notes=f"线上自动巡检命中：综合分 {summary.overall_score:.2f}，归因 {summary.failure_category}",
+            summary = await pipeline.evaluate(
+                EvalContext(
+                    case_type="single",
+                    priority="P1",
+                    user_input=user_input,
+                    final_output=final_output,
+                    spans=span_entries,
+                    total_latency_ms=total_latency_ms,
+                    total_tokens=total_tokens,
+                    total_cost=total_cost,
+                    error_type="PROD_ERROR" if status == "ERROR" else None,
+                )
             )
-            db.add(badcase)
-            await db.flush()
+            if feedback == "down" or not summary.passed or summary.is_redline_hit:
+                badcase = Badcase(
+                    project_id=project_id,
+                    trace_id=trace_id,
+                    source="prod_feedback" if feedback == "down" else "prod_auto",
+                    severity="P0" if summary.is_redline_hit else "P1",
+                    root_cause=summary.failure_category or "user_reported",
+                    status="OPEN",
+                    notes=f"线上自动巡检命中：综合分 {summary.overall_score:.2f}，归因 {summary.failure_category}",
+                )
+                db.add(badcase)
+                await db.flush()
+        except Exception as exc:
+            logger.warning("Online auto-inspection failed for trace %s: %s", trace_id, exc)
+            if feedback == "down" or status == "ERROR":
+                badcase = Badcase(
+                    project_id=project_id,
+                    trace_id=trace_id,
+                    source="prod_feedback" if feedback == "down" else "prod_auto",
+                    severity="P1",
+                    root_cause="prod_error" if status == "ERROR" else "user_reported",
+                    status="OPEN",
+                    notes=f"线上自动巡检异常已兜底入池: {exc}",
+                )
+                db.add(badcase)
+                await db.flush()
 
     return record, badcase
 

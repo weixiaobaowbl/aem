@@ -17,7 +17,7 @@ services:
     volumes:
       - aem_mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uaem", "-paem_password"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uaem", "-paem_password"]
       interval: 5s
       timeout: 5s
       retries: 15
@@ -50,7 +50,9 @@ services:
       AEM_MYSQL_DSN: mysql+aiomysql://aem:aem_password@aem-mysql:3306/aem?charset=utf8mb4
       AEM_REDIS_URL: redis://aem-redis:6379/0
       AEM_SANDBOX_TTL_SECONDS: "3600"
-      AEM_CORS_ORIGINS: '["http://localhost:8081"]'
+      AEM_CORS_ORIGINS: ${AEM_CORS_ORIGINS:-["http://localhost:8081"]}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       aem-mysql:
         condition: service_healthy

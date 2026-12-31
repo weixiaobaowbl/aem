@@ -157,30 +157,27 @@ async def execute_target_single_turn(
     )
 
 
-async def _execute_http_contract(
+async def invoke_http_agent_turn(
     project: AgentProject,
     user_input: str,
     history: list[BaseMessage] | None,
-) -> TargetExecutionResult:
-    collector = TraceCollector()
+    collector: TraceCollector,
+    turn_name: str = "http_agent_call",
+) -> tuple[str, str, str | None]:
+    """Invoke an external HTTP Agent for one turn and record passthrough spans.
+
+    Returns (final_output, status, error_type).
+    """
     root_span = collector.start_span(
         span_type="turn",
-        name="http_agent_call",
+        name=turn_name,
         input_payload={"user_input": user_input},
     )
     cfg = project.endpoint_config or {}
     url = cfg.get("url")
     if not url:
         collector.finish_span(root_span, output_payload={"error": "Missing endpoint url"}, status="ERROR")
-        return TargetExecutionResult(
-            collector=collector,
-            final_output="[ERROR: Missing HTTP endpoint url]",
-            status="ERROR",
-            sandbox_final_state={},
-            tool_records=[],
-            messages=[{"role": "human", "content": user_input}],
-            error_type="CONFIG_ERROR",
-        )
+        return "[ERROR: Missing HTTP endpoint url]", "ERROR", "CONFIG_ERROR"
 
     headers = cfg.get("headers") or {}
     timeout_sec = float(cfg.get("timeout_seconds", 45.0))
@@ -195,17 +192,11 @@ async def _execute_http_contract(
             data = resp.json()
     except httpx.TimeoutException:
         collector.finish_span(root_span, output_payload={"error": "HTTP timeout"}, status="ERROR")
-        return TargetExecutionResult(
-            collector=collector,
-            final_output="[ERROR: HTTP agent timed out]",
-            status="ERROR",
-            sandbox_final_state={},
-            tool_records=[],
-            messages=[{"role": "human", "content": user_input}],
-            error_type="TIMEOUT",
-        )
+        return "[ERROR: HTTP agent timed out]", "ERROR", "TIMEOUT"
+    except httpx.HTTPError as exc:
+        collector.finish_span(root_span, output_payload={"error": str(exc)}, status="ERROR")
+        return f"[ERROR: HTTP agent error: {exc}]", "ERROR", "HTTP_ERROR"
 
-    # Ingest optional passthrough Trace spans from external HTTP agent (enables D2/D3/D4 evaluation)
     passthrough_spans = data.get("spans") or (data.get("trace") or {}).get("spans") or []
     for raw_span in passthrough_spans:
         sp = collector.start_span(
@@ -226,18 +217,34 @@ async def _execute_http_contract(
             sp.duration_ms = max(1, int(raw_span["duration_ms"]))
 
     if "total_cost" in data:
-        collector.total_cost = float(data["total_cost"])
+        collector.total_cost += float(data["total_cost"])
 
     final_output = str(data.get("final_output", ""))
     collector.finish_span(root_span, output_payload=data, status="OK")
+    return final_output, "OK", None
+
+
+async def _execute_http_contract(
+    project: AgentProject,
+    user_input: str,
+    history: list[BaseMessage] | None,
+) -> TargetExecutionResult:
+    collector = TraceCollector()
+    final_output, status, error_type = await invoke_http_agent_turn(
+        project=project,
+        user_input=user_input,
+        history=history,
+        collector=collector,
+    )
+    messages = [{"role": "human", "content": user_input}]
+    if status == "OK":
+        messages.append({"role": "ai", "content": final_output})
     return TargetExecutionResult(
         collector=collector,
         final_output=final_output,
-        status="OK",
+        status=status,
         sandbox_final_state={},
         tool_records=[],
-        messages=[
-            {"role": "human", "content": user_input},
-            {"role": "ai", "content": final_output},
-        ],
+        messages=messages,
+        error_type=error_type,
     )

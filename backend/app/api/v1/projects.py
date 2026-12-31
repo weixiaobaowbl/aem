@@ -11,6 +11,7 @@ from app.schemas.project import (
     AgentVersionRead,
     ProjectCreate,
     ProjectRead,
+    ProjectUpdate,
 )
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -38,6 +39,22 @@ async def create_project(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Project code '{payload.code}' already exists",
         ) from exc
+    await db.refresh(project)
+    return ok(ProjectRead.model_validate(project))
+
+
+@router.put("/{project_id}", response_model=ApiResponse[ProjectRead])
+async def update_project(
+    project_id: int,
+    payload: ProjectUpdate,
+    db: DbSession,
+) -> ApiResponse[ProjectRead]:
+    project = await db.get(AgentProject, project_id)
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(project, field, value)
+    await db.commit()
     await db.refresh(project)
     return ok(ProjectRead.model_validate(project))
 
@@ -108,6 +125,22 @@ async def set_project_baseline(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
 
     project.baseline_version_id = version.id
+    await db.commit()
+    await db.refresh(project)
+    return ok(ProjectRead.model_validate(project))
+
+
+@router.put("/{project_id}", response_model=ApiResponse[ProjectRead])
+async def update_project(
+    project_id: int,
+    payload: ProjectUpdate,
+    db: DbSession,
+) -> ApiResponse[ProjectRead]:
+    project = await db.get(AgentProject, project_id)
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(project, field, value)
     await db.commit()
     await db.refresh(project)
     return ok(ProjectRead.model_validate(project))

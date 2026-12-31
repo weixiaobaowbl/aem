@@ -5,14 +5,17 @@ from typing import Any
 
 from redis.asyncio import Redis
 from redis.exceptions import ResponseError
+from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
+from app.engine.scheduler.rate_limiter import RedisTokenBucketLimiter
 from app.engine.telemetry.pipeline import (
     TELEMETRY_GROUP,
     TELEMETRY_STREAM,
     ingest_production_trace,
     sample_rate_key,
 )
+from app.models.project import ModelProvider
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +34,7 @@ class TelemetryWorker:
     def __init__(self, redis: Redis, consumer_name: str = "telemetry-w1") -> None:
         self._redis = redis
         self._consumer_name = consumer_name
+        self._limiter = RedisTokenBucketLimiter(redis)
         self._stop_event = asyncio.Event()
         self._bg_task: asyncio.Task[None] | None = None
 
@@ -88,7 +92,26 @@ class TelemetryWorker:
         sample_rate = float(raw_rate) if raw_rate is not None else 0.10
 
         async with AsyncSessionLocal() as db:
-            await ingest_production_trace(db, trace_data, sample_rate=sample_rate)
+            rows = (
+                await db.execute(
+                    select(ModelProvider).where(
+                        ModelProvider.is_active.is_(True),
+                        ModelProvider.role.in_(["fast_judge", "strong_judge"]),
+                    )
+                )
+            ).scalars().all()
+            by_role: dict[str, ModelProvider] = {}
+            for row in rows:
+                by_role.setdefault(row.role, row)
+
+            await ingest_production_trace(
+                db,
+                trace_data,
+                sample_rate=sample_rate,
+                fast_judge_provider=by_role.get("fast_judge"),
+                strong_judge_provider=by_role.get("strong_judge"),
+                limiter=self._limiter,
+            )
             await db.commit()
         await self._redis.xack(stream_name, TELEMETRY_GROUP, msg_id)
 

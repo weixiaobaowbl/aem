@@ -251,12 +251,20 @@ async def execute_single_eval_task(
                 extra_constraints=[str(c) for c in case.input_payload.get("constraints", [])],
             )
 
-        pipeline = CascadeEvaluatorPipeline(
-            fast_judge_provider=fast_provider,
-            strong_judge_provider=strong_provider,
-            limiter=limiter,
-        )
-        summary = await pipeline.evaluate(eval_ctx, template_name=template_name)
+        try:
+            pipeline = CascadeEvaluatorPipeline(
+                fast_judge_provider=fast_provider,
+                strong_judge_provider=strong_provider,
+                limiter=limiter,
+            )
+            summary = await pipeline.evaluate(eval_ctx, template_name=template_name)
+        except Exception as exc:
+            logger.exception("Evaluation failed for run=%s case_result=%s", run_id, case_result_id)
+            cr.status = "ERROR"
+            cr.failure_category = f"eval_error:{type(exc).__name__}"[:64]
+            await db.commit()
+            await finalize_run_if_done(db, redis, run_id, last_case_result=cr, template_name=template_name)
+            return
 
         # Only clear prior dimension scores on re-evaluation/retry to avoid InnoDB gap-lock deadlocks
         if mode == "re_evaluate_only" or cr.attempt_count > 1:

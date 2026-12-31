@@ -11,6 +11,8 @@ import {
   fetchProjectVersions,
   setProjectBaseline,
   updateModel,
+  updateProject,
+  type AgentProject,
   type AgentVersion,
   type CalibrationStats,
   type ModelProvider,
@@ -24,6 +26,7 @@ const calibration = ref<CalibrationStats | null>(null)
 const checkingModelId = ref<number | null>(null)
 
 const showProjectDialog = ref(false)
+const editingProjectId = ref<number | null>(null)
 const showVersionDialog = ref(false)
 const showModelDialog = ref(false)
 const editingModelId = ref<number | null>(null)
@@ -37,6 +40,9 @@ const projectForm = reactive({
   code: '',
   description: '',
   adapter_type: 'langgraph' as 'langgraph' | 'http',
+  endpoint_url: '',
+  endpoint_headers_json: '{"X-AEM-API-Key": "aem-dev-api-key"}',
+  endpoint_timeout: 45,
 })
 
 const versionForm = reactive({
@@ -68,13 +74,73 @@ async function loadData() {
   }
 }
 
-async function handleCreateProject() {
-  await createProject(projectForm)
-  ElMessage.success('项目创建成功')
+function openCreateProject() {
+  editingProjectId.value = null
+  Object.assign(projectForm, {
+    name: '',
+    code: '',
+    description: '',
+    adapter_type: 'http',
+    endpoint_url: '',
+    endpoint_headers_json: '{"X-AEM-API-Key": "aem-dev-api-key"}',
+    endpoint_timeout: 45,
+  })
+  showProjectDialog.value = true
+}
+
+function openEditProject(row: AgentProject) {
+  editingProjectId.value = row.id
+  const cfg = row.endpoint_config || {}
+  Object.assign(projectForm, {
+    name: row.name,
+    code: row.code,
+    description: row.description || '',
+    adapter_type: row.adapter_type,
+    endpoint_url: cfg.url || '',
+    endpoint_headers_json: cfg.headers ? JSON.stringify(cfg.headers, null, 2) : '{"X-AEM-API-Key": "aem-dev-api-key"}',
+    endpoint_timeout: cfg.timeout_seconds ?? 45,
+  })
+  showProjectDialog.value = true
+}
+
+async function handleSaveProject() {
+  let endpointConfig: Record<string, unknown> | null = null
+  if (projectForm.adapter_type === 'http') {
+    let headers: Record<string, string> = {}
+    if (projectForm.endpoint_headers_json.trim()) {
+      try {
+        headers = JSON.parse(projectForm.endpoint_headers_json)
+      } catch {
+        ElMessage.error('HTTP Headers 必须是合法的 JSON 格式')
+        return
+      }
+    }
+    endpointConfig = {
+      url: projectForm.endpoint_url.trim(),
+      headers,
+      timeout_seconds: projectForm.endpoint_timeout,
+    }
+  }
+
+  if (editingProjectId.value === null) {
+    await createProject({
+      name: projectForm.name,
+      code: projectForm.code,
+      description: projectForm.description,
+      adapter_type: projectForm.adapter_type,
+      endpoint_config: endpointConfig,
+    })
+    ElMessage.success('项目创建成功')
+  } else {
+    await updateProject(editingProjectId.value, {
+      name: projectForm.name,
+      description: projectForm.description,
+      adapter_type: projectForm.adapter_type,
+      endpoint_config: endpointConfig,
+    })
+    ElMessage.success('项目配置已更新')
+  }
   showProjectDialog.value = false
-  projectForm.name = ''
-  projectForm.code = ''
-  projectForm.description = ''
   await projectStore.loadProjects()
 }
 
@@ -243,16 +309,26 @@ onMounted(loadData)
           <span>被测 Agent 项目与版本管理</span>
           <div>
             <el-button @click="showVersionDialog = true">新增当前项目版本</el-button>
-            <el-button type="primary" @click="showProjectDialog = true">新建项目</el-button>
+            <el-button type="primary" @click="openCreateProject">新建项目</el-button>
           </div>
         </div>
       </template>
       <el-table :data="projectStore.projects" stripe size="small">
         <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="name" label="项目名称" />
-        <el-table-column prop="code" label="项目标识" />
-        <el-table-column prop="adapter_type" label="接入模式" width="110" />
-        <el-table-column prop="description" label="说明" />
+        <el-table-column prop="name" label="项目名称" min-width="180" />
+        <el-table-column prop="code" label="项目标识" width="150" />
+        <el-table-column prop="adapter_type" label="接入模式" width="100" />
+        <el-table-column label="HTTP 评测地址" min-width="220">
+          <template #default="{ row }">
+            <span>{{ row.endpoint_config?.url || '-' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" label="说明" min-width="160" />
+        <el-table-column label="操作" width="80" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openEditProject(row)">编辑</el-button>
+          </template>
+        </el-table-column>
       </el-table>
 
       <div v-if="currentProject" class="sub-block">
@@ -327,13 +403,21 @@ onMounted(loadData)
       </el-table>
     </el-card>
 
-    <el-dialog v-model="showProjectDialog" title="新建被测 Agent 项目" width="480px">
-      <el-form :model="projectForm" label-width="96px">
+    <el-dialog
+      v-model="showProjectDialog"
+      :title="editingProjectId === null ? '新建被测 Agent 项目' : '编辑被测 Agent 项目'"
+      width="540px"
+    >
+      <el-form :model="projectForm" label-width="110px">
         <el-form-item label="项目名称">
           <el-input v-model="projectForm.name" placeholder="例如：智能电商售后客服" />
         </el-form-item>
         <el-form-item label="项目标识">
-          <el-input v-model="projectForm.code" placeholder="例如：ecommerce-bot" />
+          <el-input
+            v-model="projectForm.code"
+            :disabled="editingProjectId !== null"
+            placeholder="例如：ecommerce-bot"
+          />
         </el-form-item>
         <el-form-item label="接入模式">
           <el-select v-model="projectForm.adapter_type" style="width: 100%">
@@ -341,13 +425,32 @@ onMounted(loadData)
             <el-option label="标准契约 HTTP 黑盒" value="http" />
           </el-select>
         </el-form-item>
+        <template v-if="projectForm.adapter_type === 'http'">
+          <el-form-item label="HTTP 接口 URL">
+            <el-input
+              v-model="projectForm.endpoint_url"
+              placeholder="例如：http://host.docker.internal:8083/agent-api/agents/aem/invoke"
+            />
+          </el-form-item>
+          <el-form-item label="Headers JSON">
+            <el-input
+              v-model="projectForm.endpoint_headers_json"
+              type="textarea"
+              :rows="2"
+              placeholder='{"X-AEM-API-Key": "aem-dev-api-key"}'
+            />
+          </el-form-item>
+          <el-form-item label="超时时间(秒)">
+            <el-input-number v-model="projectForm.endpoint_timeout" :min="5" :max="180" />
+          </el-form-item>
+        </template>
         <el-form-item label="描述">
           <el-input v-model="projectForm.description" type="textarea" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="showProjectDialog = false">取消</el-button>
-        <el-button type="primary" @click="handleCreateProject">确定</el-button>
+        <el-button type="primary" @click="handleSaveProject">保存</el-button>
       </template>
     </el-dialog>
 

@@ -296,7 +296,7 @@ async def call_openai_compatible(
         body["response_format"] = {"type": "json_object"}
 
     url = f"{provider.base_url.rstrip('/')}/chat/completions"
-    async with httpx.AsyncClient(timeout=45.0) as client:
+    async with httpx.AsyncClient(timeout=90.0) as client:
         resp = await client.post(
             url,
             headers={"Authorization": f"Bearer {api_key}"},

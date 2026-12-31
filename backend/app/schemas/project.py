@@ -12,6 +12,13 @@ class ProjectCreate(BaseModel):
     endpoint_config: dict[str, Any] | None = None
 
 
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = None
+    adapter_type: Literal["langgraph", "http"] | None = None
+    endpoint_config: dict[str, Any] | None = None
+
+
 class ProjectRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

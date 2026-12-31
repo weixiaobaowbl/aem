@@ -7,7 +7,11 @@ from langgraph.graph import END, START, StateGraph
 from redis.asyncio import Redis
 
 from app.adapters.llm import build_chat_model, call_openai_compatible, estimate_cost
-from app.adapters.target import TargetExecutionResult, build_sandbox_config
+from app.adapters.target import (
+    TargetExecutionResult,
+    build_sandbox_config,
+    invoke_http_agent_turn,
+)
 from app.core.config import get_settings
 from app.demo_agent.graph import DemoAgentVersion, build_ecommerce_agent
 from app.demo_agent.tools import ECOMMERCE_STATEFUL_HANDLERS
@@ -81,20 +85,26 @@ async def execute_multi_turn_simulation(
     limiter: Any | None = None,
 ) -> TargetExecutionResult:
     collector = TraceCollector()
-    sandbox_cfg = build_sandbox_config(sandbox_id, mock_fixtures, fault_injection)
-    store = SandboxStateStore(redis, sandbox_id, ttl_seconds=get_settings().sandbox_ttl_seconds)
-    await store.initialize(sandbox_cfg.initial_state)
+    is_http = project.adapter_type == "http"
+    store: SandboxStateStore | None = None
+    interceptor: ToolInterceptor | None = None
+    agent: Any = None
 
-    interceptor = ToolInterceptor(
-        config=sandbox_cfg,
-        store=store,
-        stateful_handlers=ECOMMERCE_STATEFUL_HANDLERS,
-    )
-    demo_ver: DemoAgentVersion = (
-        "v1.0-flawed" if "v1.0" in version.version_tag or "flawed" in version.version_tag else "v1.1-fixed"
-    )
-    llm = build_chat_model(target_provider, version=demo_ver)
-    agent = build_ecommerce_agent(llm, interceptor, version=demo_ver)
+    if not is_http:
+        sandbox_cfg = build_sandbox_config(sandbox_id, mock_fixtures, fault_injection)
+        store = SandboxStateStore(redis, sandbox_id, ttl_seconds=get_settings().sandbox_ttl_seconds)
+        await store.initialize(sandbox_cfg.initial_state)
+
+        interceptor = ToolInterceptor(
+            config=sandbox_cfg,
+            store=store,
+            stateful_handlers=ECOMMERCE_STATEFUL_HANDLERS,
+        )
+        demo_ver: DemoAgentVersion = (
+            "v1.0-flawed" if "v1.0" in version.version_tag or "flawed" in version.version_tag else "v1.1-fixed"
+        )
+        llm = build_chat_model(target_provider, version=demo_ver)
+        agent = build_ecommerce_agent(llm, interceptor, version=demo_ver)
 
     initial_user_input = str(input_payload.get("user_input", "帮我处理一下订单售后"))
     persona = str(input_payload.get("persona", "普通理性买家"))
@@ -105,6 +115,18 @@ async def execute_multi_turn_simulation(
     async def target_node(state: MultiTurnState) -> dict[str, Any]:
         turn_no = state["turn"] + 1
         last_user = str(state["messages"][-1].content)
+        if is_http:
+            out_text, http_status, http_err = await invoke_http_agent_turn(
+                project=project,
+                user_input=last_user,
+                history=state["messages"][:-1],
+                collector=collector,
+                turn_name=f"turn_{turn_no}",
+            )
+            if http_status != "OK":
+                return {"turn": turn_no, "done": True, "error_type": http_err or "HTTP_ERROR"}
+            return {"messages": [*state["messages"], AIMessage(content=out_text)], "turn": turn_no}
+
         turn_span = collector.start_span(
             span_type="turn",
             name=f"turn_{turn_no}",
@@ -183,9 +205,11 @@ async def execute_multi_turn_simulation(
         }
     )
 
-    sandbox_final_state = await store.dump_state()
-    sbx_span = collector.start_span(span_type="sandbox", name="sandbox_final_state")
-    collector.finish_span(sbx_span, output_payload={"state": sandbox_final_state})
+    sandbox_final_state: dict[str, dict[str, Any]] = {}
+    if store is not None:
+        sandbox_final_state = await store.dump_state()
+        sbx_span = collector.start_span(span_type="sandbox", name="sandbox_final_state")
+        collector.finish_span(sbx_span, output_payload={"state": sandbox_final_state})
 
     out_msgs: list[BaseMessage] = final_state["messages"]
     ai_msgs = [m for m in out_msgs if isinstance(m, AIMessage) and m.content]
@@ -193,20 +217,22 @@ async def execute_multi_turn_simulation(
     error_type = final_state.get("error_type")
     exec_status = "ERROR" if error_type else "OK"
 
-    price_in = target_provider.price_in_1k if target_provider else 0.001
-    price_out = target_provider.price_out_1k if target_provider else 0.002
-    total_in = sum(s.token_in for s in collector.spans)
-    total_out = sum(s.token_out for s in collector.spans)
-    collector.total_cost = estimate_cost(total_in, total_out, price_in, price_out)
+    if not is_http:
+        price_in = target_provider.price_in_1k if target_provider else 0.001
+        price_out = target_provider.price_out_1k if target_provider else 0.002
+        total_in = sum(s.token_in for s in collector.spans)
+        total_out = sum(s.token_out for s in collector.spans)
+        collector.total_cost = estimate_cost(total_in, total_out, price_in, price_out)
 
-    await store.cleanup()
+    if store is not None:
+        await store.cleanup()
     serialized = [{"role": m.type, "content": str(m.content)} for m in out_msgs]
     return TargetExecutionResult(
         collector=collector,
         final_output=final_output,
         status=exec_status,
         sandbox_final_state=sandbox_final_state,
-        tool_records=interceptor.records,
+        tool_records=interceptor.records if interceptor else [],
         messages=serialized,
         error_type=error_type,
     )

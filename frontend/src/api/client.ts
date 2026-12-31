@@ -23,6 +23,11 @@ export interface AgentProject {
   code: string
   description: string | null
   adapter_type: 'langgraph' | 'http'
+  endpoint_config: {
+    url?: string
+    headers?: Record<string, string>
+    timeout_seconds?: number
+  } | null
   baseline_version_id: number | null
   created_at: string
 }
@@ -295,8 +300,21 @@ export async function createProject(payload: {
   code: string
   description?: string
   adapter_type: 'langgraph' | 'http'
+  endpoint_config?: Record<string, unknown> | null
 }): Promise<AgentProject> {
   return (await http.post<ApiResponse<AgentProject>>('/projects', payload)).data.data
+}
+
+export async function updateProject(
+  projectId: number,
+  payload: {
+    name?: string
+    description?: string
+    adapter_type?: 'langgraph' | 'http'
+    endpoint_config?: Record<string, unknown> | null
+  },
+): Promise<AgentProject> {
+  return (await http.put<ApiResponse<AgentProject>>(`/projects/${projectId}`, payload)).data.data
 }
 
 export async function fetchProjectVersions(projectId: number): Promise<AgentVersion[]> {
